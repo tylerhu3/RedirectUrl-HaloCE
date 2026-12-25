@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<title>Halo CE Multiplayer</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b0e13;
+  --card: #14171c;
+  --border: #2a303a;
+  --text: #dce3ec;
+  --muted: #9aa7b8;
+  --accent: #5b9bd5;
+  --accent-hover: #72aee4;
+  --btn-bg: #202630;
+  --btn-border: #384252;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: radial-gradient(circle at top, #151c27 0%, var(--bg) 65%);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+body {
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.card {
+  width: 100%;
+  max-width: 460px;
+  padding: 28px 24px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 8px 0 16px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+.spinner.hidden { display: none; }
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+.url-box {
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  background: #0d1015;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--accent);
+  word-break: break-all;
+}
+.url-box.hidden { display: none; }
+.actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 18px;
+  border-radius: 6px;
+  border: 1px solid var(--btn-border);
+  background: var(--btn-bg);
+  color: var(--text);
+  font: 600 14px/1 system-ui, -apple-system, sans-serif;
+  text-decoration: none;
+  cursor: pointer;
+}
+.btn:hover {
+  background: #2a3240;
+  border-color: #4f5d73;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #081018;
+}
+.btn.primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.btn.hidden { display: none; }
+.meta {
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.meta:empty { display: none; }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>Halo CE Multiplayer</h1>
+  <div class="status">
+    <span id="spinner" class="spinner" aria-hidden="true"></span>
+    <span id="status-text">Checking active server URL...</span>
+  </div>
+  <div id="url-box" class="url-box hidden"></div>
+  <div class="actions">
+    <a id="go-btn" class="btn primary hidden" rel="noopener">Open Server</a>
+    <button id="retry-btn" class="btn hidden" type="button">Check Again</button>
+  </div>
+  <p id="meta" class="meta"></p>
+  <noscript>
+    <p class="meta">JavaScript is required to load the active server URL.</p>
+  </noscript>
+</main>
+<script src="config.js"></script>
+<script>
+(function () {
+  var spinner = document.getElementById("spinner");
+  var statusText = document.getElementById("status-text");
+  var urlBox = document.getElementById("url-box");
+  var goBtn = document.getElementById("go-btn");
+  var retryBtn = document.getElementById("retry-btn");
+  var meta = document.getElementById("meta");
+
+  function parseTargetUrl(raw) {
+    if (typeof raw !== "string") return "";
+    var trimmed = raw.trim();
+    if (!trimmed) return "";
+    try {
+      var parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+      return parsed.toString().replace(/\/+$/, "");
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function formatUpdated(iso) {
+    if (!iso) return "";
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return "";
+    return "Updated " + date.toLocaleString();
+  }
+
+  function showWaiting(message, updatedAt) {
+    spinner.classList.add("hidden");
+    statusText.textContent = message;
+    urlBox.classList.add("hidden");
+    goBtn.classList.add("hidden");
+    retryBtn.classList.remove("hidden");
+    meta.textContent = formatUpdated(updatedAt);
+  }
+
+  function redirectTo(baseUrl, updatedAt) {
+    var suffix = window.location.search + window.location.hash;
+    var destination = baseUrl + (suffix || "/");
+    spinner.classList.remove("hidden");
+    statusText.textContent = "Redirecting to active server...";
+    urlBox.textContent = destination;
+    urlBox.classList.remove("hidden");
+    goBtn.href = destination;
+    goBtn.classList.remove("hidden");
+    retryBtn.classList.add("hidden");
+    meta.textContent = formatUpdated(updatedAt);
+    window.location.replace(destination);
+  }
+
+  function applyConfig(data) {
+    var target = data ? parseTargetUrl(data.url) : "";
+    var updatedAt = data && typeof data.updatedAt === "string" ? data.updatedAt : "";
+    if (!target) {
+      showWaiting("No active server URL yet. Start host.sh and try again.", updatedAt);
+      return;
+    }
+    redirectTo(target, updatedAt);
+  }
+
+  function loadTarget() {
+    spinner.classList.remove("hidden");
+    statusText.textContent = "Checking active server URL...";
+    retryBtn.classList.add("hidden");
+
+    fetch("./target.json?t=" + Date.now(), { cache: "no-store" })
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then(applyConfig)
+      .catch(function () {
+        if (window.HALO_REDIRECT) {
+          applyConfig(window.HALO_REDIRECT);
+        } else {
+          showWaiting("Could not load target.json. Try again.", "");
+        }
+      });
+  }
+
+  retryBtn.addEventListener("click", loadTarget);
+  loadTarget();
+})();
+</script>
+</body>
+</html>
