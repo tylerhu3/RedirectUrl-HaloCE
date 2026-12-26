@@ -19,6 +19,7 @@
   --accent-hover: #72aee4;
   --btn-bg: #202630;
   --btn-border: #384252;
+  --error: #f07178;
 }
 * { box-sizing: border-box; }
 html, body {
@@ -49,6 +50,7 @@ h1 {
   font-weight: 600;
   letter-spacing: 0.02em;
 }
+.hidden { display: none !important; }
 .status {
   display: inline-flex;
   align-items: center;
@@ -66,9 +68,38 @@ h1 {
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
-.spinner.hidden { display: none; }
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+.pw-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 4px;
+}
+.pw-row {
+  display: flex;
+  gap: 8px;
+}
+.pw-input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  background: #0d1015;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font: 15px/1.2 system-ui, -apple-system, sans-serif;
+  outline: none;
+}
+.pw-input:focus {
+  border-color: var(--accent);
+}
+.error-msg {
+  margin: 0;
+  min-height: 20px;
+  color: var(--error);
+  font-size: 13px;
 }
 .url-box {
   margin: 0 0 18px;
@@ -80,7 +111,6 @@ h1 {
   color: var(--accent);
   word-break: break-all;
 }
-.url-box.hidden { display: none; }
 .actions {
   display: flex;
   justify-content: center;
@@ -99,20 +129,28 @@ h1 {
   text-decoration: none;
   cursor: pointer;
 }
-.btn:hover {
+.btn:hover:not(:disabled) {
   background: #2a3240;
   border-color: #4f5d73;
+}
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .btn.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #081018;
 }
-.btn.primary:hover {
+.btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
 }
-.btn.hidden { display: none; }
+.btn.toggle {
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
 .meta {
   margin: 16px 0 0;
   color: var(--muted);
@@ -125,9 +163,19 @@ h1 {
 <main class="card">
   <h1>Halo CE Multiplayer</h1>
   <div class="status">
-    <span id="spinner" class="spinner" aria-hidden="true"></span>
-    <span id="status-text">Checking active server URL...</span>
+    <span id="spinner" class="spinner hidden" aria-hidden="true"></span>
+    <span id="status-text">Enter password to continue.</span>
   </div>
+
+  <form id="pw-form" class="pw-form" autocomplete="off">
+    <div class="pw-row">
+      <input id="pw-input" class="pw-input" type="password" placeholder="Password" autocomplete="current-password" required autofocus>
+      <button id="pw-toggle" class="btn toggle" type="button" aria-label="Show password">Show</button>
+    </div>
+    <button id="unlock-btn" class="btn primary" type="submit">Unlock</button>
+    <p id="error-msg" class="error-msg" role="alert"></p>
+  </form>
+
   <div id="url-box" class="url-box hidden"></div>
   <div class="actions">
     <a id="go-btn" class="btn primary hidden" rel="noopener">Open Server</a>
@@ -135,18 +183,29 @@ h1 {
   </div>
   <p id="meta" class="meta"></p>
   <noscript>
-    <p class="meta">JavaScript is required to load the active server URL.</p>
+    <p class="meta">JavaScript is required to unlock and load the active server URL.</p>
   </noscript>
 </main>
 <script src="config.js"></script>
 <script>
 (function () {
+  var GATE_HASH = "f7f77ceed7bbc730b369cbd3ba441c825b23b26fa18b721562a2d99a082b267d";
+  var GATE_SALT = "halo-ce-gate:";
+  var SESSION_KEY = "halo_redirect_pw";
+
   var spinner = document.getElementById("spinner");
   var statusText = document.getElementById("status-text");
+  var pwForm = document.getElementById("pw-form");
+  var pwInput = document.getElementById("pw-input");
+  var pwToggle = document.getElementById("pw-toggle");
+  var unlockBtn = document.getElementById("unlock-btn");
+  var errorMsg = document.getElementById("error-msg");
   var urlBox = document.getElementById("url-box");
   var goBtn = document.getElementById("go-btn");
   var retryBtn = document.getElementById("retry-btn");
   var meta = document.getElementById("meta");
+
+  var activePassword = "";
 
   function parseTargetUrl(raw) {
     if (typeof raw !== "string") return "";
@@ -168,9 +227,86 @@ h1 {
     return "Updated " + date.toLocaleString();
   }
 
+  function toHex(buf) {
+    var bytes = new Uint8Array(buf);
+    var out = "";
+    for (var i = 0; i < bytes.length; i++) {
+      out += bytes[i].toString(16).padStart(2, "0");
+    }
+    return out;
+  }
+
+  function base64ToBytes(b64) {
+    var bin = atob(b64.replace(/\s+/g, ""));
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  async function verifyGatePassword(password) {
+    var data = new TextEncoder().encode(GATE_SALT + password);
+    var digest = await window.crypto.subtle.digest("SHA-256", data);
+    return toHex(digest) === GATE_HASH;
+  }
+
+  async function decryptPayload(b64, password) {
+    var bytes = base64ToBytes(b64);
+    if (bytes.length < 32) throw new Error("Invalid payload");
+    var magic = new TextDecoder().decode(bytes.slice(0, 8));
+    if (magic !== "Salted__") throw new Error("Invalid payload header");
+
+    var salt = bytes.slice(8, 16);
+    var ciphertext = bytes.slice(16);
+    var baseKey = await window.crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      "PBKDF2",
+      false,
+      ["deriveBits"]
+    );
+    var derived = new Uint8Array(await window.crypto.subtle.deriveBits(
+      { name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" },
+      baseKey,
+      384
+    ));
+    var aesKey = await window.crypto.subtle.importKey(
+      "raw",
+      derived.slice(0, 32),
+      { name: "AES-CBC" },
+      false,
+      ["decrypt"]
+    );
+    var iv = derived.slice(32, 48);
+    var plaintext = await window.crypto.subtle.decrypt(
+      { name: "AES-CBC", iv: iv },
+      aesKey,
+      ciphertext
+    );
+    var parsed = JSON.parse(new TextDecoder().decode(plaintext));
+    if (!parsed || parsed.magic !== "halo-ce") {
+      throw new Error("Invalid decrypted payload");
+    }
+    return parsed.url || "";
+  }
+
+  function showLock(message) {
+    spinner.classList.add("hidden");
+    statusText.textContent = "Enter password to continue.";
+    pwForm.classList.remove("hidden");
+    urlBox.classList.add("hidden");
+    goBtn.classList.add("hidden");
+    retryBtn.classList.add("hidden");
+    unlockBtn.disabled = false;
+    errorMsg.textContent = message || "";
+    pwInput.focus();
+  }
+
   function showWaiting(message, updatedAt) {
     spinner.classList.add("hidden");
     statusText.textContent = message;
+    pwForm.classList.add("hidden");
     urlBox.classList.add("hidden");
     goBtn.classList.add("hidden");
     retryBtn.classList.remove("hidden");
@@ -182,6 +318,7 @@ h1 {
     var destination = baseUrl + (suffix || "/");
     spinner.classList.remove("hidden");
     statusText.textContent = "Redirecting to active server...";
+    pwForm.classList.add("hidden");
     urlBox.textContent = destination;
     urlBox.classList.remove("hidden");
     goBtn.href = destination;
@@ -191,9 +328,63 @@ h1 {
     window.location.replace(destination);
   }
 
-  function applyConfig(data) {
-    var target = data ? parseTargetUrl(data.url) : "";
+  async function fetchConfig() {
+    try {
+      var res = await fetch("./target.json?t=" + Date.now(), { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return await res.json();
+    } catch (_) {
+      if (window.HALO_REDIRECT) return window.HALO_REDIRECT;
+      throw new Error("Could not load target.json");
+    }
+  }
+
+  async function unlockWithPassword(password, fromSession) {
+    if (!window.crypto || !window.crypto.subtle) {
+      showLock("Open this page over HTTPS to unlock.");
+      return;
+    }
+
+    unlockBtn.disabled = true;
+    errorMsg.textContent = "";
+    spinner.classList.remove("hidden");
+    statusText.textContent = "Unlocking...";
+
+    var data;
+    try {
+      data = await fetchConfig();
+    } catch (_) {
+      showLock("Could not load server config. Try again.");
+      return;
+    }
+
     var updatedAt = data && typeof data.updatedAt === "string" ? data.updatedAt : "";
+    var target = "";
+
+    if (data && typeof data.encrypted === "string" && data.encrypted.trim()) {
+      try {
+        var decryptedUrl = await decryptPayload(data.encrypted.trim(), password);
+        target = parseTargetUrl(decryptedUrl);
+      } catch (_) {
+        try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
+        showLock(fromSession ? "" : "Incorrect password.");
+        if (!fromSession) pwInput.select();
+        return;
+      }
+    } else {
+      var valid = await verifyGatePassword(password);
+      if (!valid) {
+        try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
+        showLock(fromSession ? "" : "Incorrect password.");
+        if (!fromSession) pwInput.select();
+        return;
+      }
+      target = data ? parseTargetUrl(data.url) : "";
+    }
+
+    activePassword = password;
+    try { sessionStorage.setItem(SESSION_KEY, password); } catch (_) {}
+
     if (!target) {
       showWaiting("No active server URL yet. Start host.sh and try again.", updatedAt);
       return;
@@ -201,28 +392,39 @@ h1 {
     redirectTo(target, updatedAt);
   }
 
-  function loadTarget() {
-    spinner.classList.remove("hidden");
-    statusText.textContent = "Checking active server URL...";
-    retryBtn.classList.add("hidden");
+  pwToggle.addEventListener("click", function () {
+    var hidden = pwInput.type === "password";
+    pwInput.type = hidden ? "text" : "password";
+    pwToggle.textContent = hidden ? "Hide" : "Show";
+    pwToggle.setAttribute("aria-label", hidden ? "Hide password" : "Show password");
+    pwInput.focus();
+  });
 
-    fetch("./target.json?t=" + Date.now(), { cache: "no-store" })
-      .then(function (res) {
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        return res.json();
-      })
-      .then(applyConfig)
-      .catch(function () {
-        if (window.HALO_REDIRECT) {
-          applyConfig(window.HALO_REDIRECT);
-        } else {
-          showWaiting("Could not load target.json. Try again.", "");
-        }
-      });
+  pwForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    var pw = pwInput.value;
+    if (!pw) {
+      showLock("Please enter the password.");
+      return;
+    }
+    unlockWithPassword(pw, false);
+  });
+
+  retryBtn.addEventListener("click", function () {
+    if (activePassword) {
+      unlockWithPassword(activePassword, true);
+    } else {
+      showLock("");
+    }
+  });
+
+  var saved = "";
+  try { saved = sessionStorage.getItem(SESSION_KEY) || ""; } catch (_) {}
+  if (saved) {
+    unlockWithPassword(saved, true);
+  } else {
+    showLock("");
   }
-
-  retryBtn.addEventListener("click", loadTarget);
-  loadTarget();
 })();
 </script>
 </body>
